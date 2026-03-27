@@ -1,0 +1,152 @@
+name: CI & Release
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-test:
+    name: Build & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            target: linux
+            artifact: rustcraft-linux-x86_64
+            binary: rustcraft
+          - os: macos-latest
+            target: macos
+            artifact: rustcraft-macos-x86_64
+            binary: rustcraft
+          - os: windows-latest
+            target: windows
+            artifact: rustcraft-windows-x86_64
+            binary: rustcraft.exe
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v3
+
+      - name: Install Rust toolchain
+        uses: actions-rs/toolchain@v1
+        with:
+          profile: minimal
+          toolchain: stable
+          override: true
+
+      - name: Build (release)
+        working-directory: ./MCPE-SourceCode/rust-port
+        run: cargo build --release
+
+      - name: Run tests
+        working-directory: ./MCPE-SourceCode/rust-port
+        run: cargo test --lib -- --nocapture
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        working-directory: ./MCPE-SourceCode
+        run: |
+          mkdir -p dist
+          cp rust-port/target/release/rustcraft dist/
+          cp -r data dist/
+          tar -C dist -czf ../rustcraft-linux-x86_64.tar.gz rustcraft data
+          echo "Package created: rustcraft-linux-x86_64.tar.gz"
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        working-directory: ./MCPE-SourceCode
+        run: |
+          mkdir -p dist
+          cp rust-port/target/release/rustcraft dist/
+          cp -r data dist/
+          # Create DMG if possible
+          if command -v hdiutil >/dev/null 2>&1; then
+            hdiutil create -volname "RustCraft" -srcfolder dist -ov -format UDZO ../rustcraft-macos-x86_64.dmg
+            echo "DMG created: rustcraft-macos-x86_64.dmg"
+          else
+            echo "hdiutil not available, creating ZIP instead"
+          fi
+          # Also create ZIP
+          (cd dist && zip -r ../../rustcraft-macos-x86_64.zip .)
+          echo "ZIP created: rustcraft-macos-x86_64.zip"
+
+      - name: Package (Windows) - ZIP
+        if: runner.os == 'Windows'
+        working-directory: ./MCPE-SourceCode
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item -Path rust-port\target\release\rustcraft.exe -Destination dist\ -ErrorAction SilentlyContinue
+          if (-not (Test-Path dist\rustcraft.exe)) {
+            Copy-Item -Path rust-port\target\release\rustcraft -Destination dist\ -ErrorAction SilentlyContinue
+          }
+          Copy-Item -Path data -Destination dist\ -Recurse
+          Compress-Archive -Path dist\* -DestinationPath ..\rustcraft-windows-x86_64.zip
+          echo "ZIP created: rustcraft-windows-x86_64.zip"
+
+      - name: Package (Windows) - Installer
+        if: runner.os == 'Windows'
+        working-directory: ./MCPE-SourceCode
+        shell: powershell
+        run: |
+          # Check if NSIS is available, create installer if it is
+          $nsisPath = "C:\Program Files (x86)\NSIS\makensis.exe", "C:\Program Files\NSIS\makensis.exe" | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if ($nsisPath) {
+            & $nsisPath /DOUTFILE=..\rustcraft-windows-x86_64-installer.exe installer\rustcraft.nsi
+            echo "Installer created: rustcraft-windows-x86_64-installer.exe"
+          } else {
+            echo "NSIS not installed, skipping installer creation"
+          }
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v3
+        with:
+          name: rustcraft-${{ matrix.target }}
+          path: |
+            rustcraft-*.zip
+            rustcraft-*.dmg
+            rustcraft-*.tar.gz
+            rustcraft-*-installer.exe
+
+      - name: Upload to Release (on tag)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v1
+        with:
+          files: |
+            rustcraft-*.zip
+            rustcraft-*.dmg
+            rustcraft-*.tar.gz
+            rustcraft-*-installer.exe
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  audio-linux:
+    name: Audio build (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v3
+
+      - name: Install system audio deps
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libasound2-dev
+
+      - name: Install Rust toolchain
+        uses: actions-rs/toolchain@v1
+        with:
+          profile: minimal
+          toolchain: stable
+          override: true
+
+      - name: Build with audio feature
+        working-directory: ./MCPE-SourceCode/rust-port
+        run: cargo build --release --features audio
+
+      - name: Run tests (audio feature)
+        working-directory: ./MCPE-SourceCode/rust-port
+        run: cargo test --lib --features audio -- --nocapture
